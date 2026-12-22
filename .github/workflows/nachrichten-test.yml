@@ -1,0 +1,42 @@
+name: Börsenradar – Nachrichten-Test
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  nachrichten:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Google-Meldungen abrufen
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os
+          from urllib.parse import urlsplit
+          from urllib.request import urlopen
+          from xml.etree import ElementTree as ET
+
+          with urlopen('https://blog.google/rss/', timeout=20) as response:
+              root = ET.fromstring(response.read(2_000_000))
+
+          entries = []
+          for item in root.findall('./channel/item'):
+              title = ' '.join((item.findtext('title') or '').split())
+              link = (item.findtext('link') or '').strip()
+              date = ' '.join((item.findtext('pubDate') or 'ohne Datum').split())
+              url = urlsplit(link)
+              if title and url.scheme == 'https' and url.netloc == 'blog.google' and not any(c in link for c in '<> \r\n\t'):
+                  title = title.translate(str.maketrans({'<': '‹', '>': '›', '[': '(', ']': ')', '`': "'"}))
+                  entries.append(f'- {title} — {date} · [Quelle](<{link}>)\n')
+
+          if not entries:
+              raise SystemExit('Keine auswertbaren Meldungen im RSS-Feed.')
+
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as report:
+              report.write('# Eric’s KI-Börsenradar – Nachrichten-Test\n\n')
+              report.write('Quelle: offizieller Google-Blog. Unternehmensmeldungen, keine unabhängige Prüfung oder KI-Bewertung.\n\n')
+              report.writelines(entries[:5])
+          PY
