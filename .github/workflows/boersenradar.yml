@@ -1,0 +1,137 @@
+name: Eric’s KI-Börsenradar
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 7 * * *'
+      timezone: 'Europe/Berlin'
+    - cron: '0 8-22 * * *'
+      timezone: 'Europe/Berlin'
+
+permissions: {}
+
+jobs:
+  radar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Nachrichten lesen und Bericht anzeigen
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          from datetime import datetime
+          from email.utils import parsedate_to_datetime
+          from urllib.parse import urlsplit
+          from urllib.request import urlopen
+          from xml.etree import ElementTree as ET
+          from zoneinfo import ZoneInfo
+
+          tz = ZoneInfo('Europe/Berlin')
+          sources = [
+              ('Deutschland · tagesschau Wirtschaft', 'https://www.tagesschau.de/wirtschaft/index~rss2.xml', 'tagesschau.de', False),
+              ('Deutschland und weitere Märkte · EQS-Dossier', 'https://www.finanznachrichten.de/rss-dossier-297187', 'finanznachrichten.de', True),
+              ('USA · MarketWatch', 'https://feeds.content.dowjones.io/public/rss/mw_topstories', 'marketwatch.com', False),
+              ('Depotbezug · Google-Blog', 'https://blog.google/rss/', 'blog.google', True),
+          ]
+          depot = {
+              'Alphabet (A)': r'\balphabet\b|\bgoogle\b|\bgemini\b',
+              'Applied Materials': r'\bapplied materials\b|\bamat\b',
+              'SanDisk': r'\bsandisk\b|\bsndk\b',
+              'GE Vernova': r'\bge vernova\b',
+              'Rockwell Automation': r'\brockwell automation\b',
+              'MTU Aero Engines': r'\bmtu aero engines\b|\bmtu\b',
+              'MP Materials': r'\bmp materials\b',
+              'FTSE All-World High Dividend Yield USD (Dist)': r'ftse all.world high dividend yield|\bie00b8gkdb10\b',
+              'Amazon.com': r'\bamazon\b|\baws\b',
+              'Cameco': r'\bcameco\b',
+              'Global Quality Dividends USD (Dist)': r'global quality dividends|\bie0005aja0p1\b',
+              'XRP': r'\bxrp\b',
+          }
+          triggers = re.compile(r'ad.hoc|quartalszahl|prognos|gewinnwarn|übernahm|großauftrag|handelsstopp|\bearnings\b|\bguidance\b|\bacquisitions?\b|\bmergers?\b|\btrading halt\b', re.I)
+          movers = {
+              'Deutschland': ('germany', 'https://www.tradingview.com/markets/stocks-germany/'),
+              'USA': ('usa', 'https://www.tradingview.com/markets/stocks-usa/'),
+          }
+
+          def clean(text):
+              return ' '.join((text or '').split())
+
+          def label(text):
+              return re.sub(r'[\\`*_{}\[\]()<>|!&]', lambda m: '\\' + m[0], text)
+
+          def date_text(raw):
+              for parse in (parsedate_to_datetime, datetime.fromisoformat):
+                  try:
+                      value = parse(raw)
+                      if value.tzinfo is not None:
+                          return value.astimezone(tz).strftime('%d.%m.%Y %H:%M %Z')
+                  except (TypeError, ValueError, OverflowError):
+                      pass
+              return 'Zeitpunkt nicht zugeordnet'
+
+          mode = {'0 7 * * *': 'Morgenbericht', '0 8-22 * * *': 'Stündliche Prüfung'}.get(os.getenv('RADAR_CRON'), 'Manueller Test')
+          report = ['# Eric’s KI-Börsenradar', '', f'**{mode} · {datetime.now(tz):%d.%m.%Y %H:%M %Z}**', '',
+                    'Überschriften aus öffentlichen Quellen; keine unabhängige Verifikation, KI-Prognose oder Kaufempfehlung.', '']
+          seen = set()
+          hits = []
+          available = 0
+          for name, address, domain, allow_all in sources:
+              report.extend([f'## {name}', ''])
+              try:
+                  with urlopen(address, timeout=12) as response:
+                      xml = ET.fromstring(response.read(2_000_000))
+                  items = xml.findall('./channel/item')
+                  if not items:
+                      raise ValueError('Keine RSS-Einträge')
+              except (OSError, ValueError, ET.ParseError) as error:
+                  report.extend([f'- Quelle nicht verfügbar ({type(error).__name__}).', ''])
+                  continue
+              available += 1
+              relevant = []
+              displayed_links = set()
+              for item in items:
+                  title = clean(item.findtext('title'))
+                  link = (item.findtext('link') or '').strip()
+                  url = urlsplit(link)
+                  if not title or url.scheme != 'https' or not (url.netloc == domain or url.netloc == 'www.' + domain) or re.search(r'[<>\s]', link):
+                      continue
+                  key = (url.netloc, url.path)
+                  if key in seen:
+                      continue
+                  seen.add(key)
+                  names = [name for name, pattern in depot.items() if re.search(pattern, title, re.I)]
+                  if domain == 'blog.google' and 'Alphabet (A)' not in names:
+                      names.append('Alphabet (A)')
+                  direct = 'Unternehmensmeldung' if allow_all else 'Medienbericht'
+                  entry = f'{label(title)} — {date_text(clean(item.findtext("pubDate")))} · {direct} · [Quelle](<{link}>)'
+                  if names:
+                      hits.append(entry + ' · Treffer: ' + ', '.join(names))
+                  elif triggers.search(title):
+                      relevant.append((0, entry))
+                  elif not allow_all and re.search(r'\bstocks?\b|\bmarkets?\b|\bdax\b|börs|akti|\bnasdaq\b|s&p 500|dow jones', title, re.I):
+                      relevant.append((1, entry))
+              if domain == 'blog.google':
+                  report.append('- Google-Meldungen stehen gesammelt unter Depotbezug.')
+              elif relevant:
+                  report.extend('- ' + entry for _, entry in sorted(relevant, key=lambda row: row[0])[:6])
+              else:
+                  report.append('- In den abgerufenen Überschriften gab es keinen passenden Treffer. Das ist keine vollständige Marktprüfung.')
+              report.append('')
+
+          report.extend(['## Depotbezug', ''])
+          report.extend(['- ' + entry for entry in hits[:16]] or ['- Keine Treffer in den abgerufenen Überschriften.'])
+          report.extend(['', '## Gewinner und Verlierer · externe Übersichten', '', 'Die Kurslisten werden nicht automatisch eingelesen. Zeitstand und Handelsplatz auf der Zielseite prüfen.'])
+          for name, (country, url) in movers.items():
+              report.append(f'- {name}: [Gewinner]({url}market-movers-gainers/) · [Verlierer]({url}market-movers-losers/)')
+          report.extend(['', 'Dieselbe Meldung kann in späteren Läufen erneut erscheinen. Keine Push-Nachrichten, kein E-Mail-Versand, kein OneDrive-Abruf und kein Handel.'])
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as out:
+              out.write('\n'.join(report) + '\n')
+          print(f'{available}/{len(sources)} Feeds erreichbar.')
+          if available != len(sources):
+              raise SystemExit('Mindestens eine Quelle fehlt. Die Teilübersicht steht unter Summary.')
+          PY
+        env:
+          RADAR_CRON: ${{ github.event.schedule }}
+
