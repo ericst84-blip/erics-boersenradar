@@ -1,0 +1,47 @@
+name: Börsenradar – GMX-Testmail
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  testmail:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Eine Testmail an das eigene GMX-Postfach senden
+        shell: bash
+        env:
+          GMX_ADDRESS: ${{ secrets.GMX_ADDRESS }}
+          GMX_APP_PASSWORD: ${{ secrets.GMX_APP_PASSWORD }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import smtplib
+          import ssl
+          from email.message import EmailMessage
+
+          address = os.environ.get('GMX_ADDRESS', '').strip()
+          password = os.environ.get('GMX_APP_PASSWORD', '')
+          if not address or not password:
+              raise SystemExit('GMX_ADDRESS oder GMX_APP_PASSWORD fehlt in den Repository-Secrets.')
+
+          message = EmailMessage()
+          message['From'] = address
+          message['To'] = address
+          message['Subject'] = 'Eric’s KI-Börsenradar – GMX-Test'
+          message.set_content('Diese einmalige Testmail prüft die Zustellung. Es werden keine Depotdaten übertragen.')
+
+          try:
+              with smtplib.SMTP_SSL('mail.gmx.net', 465, timeout=20, context=ssl.create_default_context()) as smtp:
+                  smtp.login(address, password)
+                  smtp.send_message(message, from_addr=address, to_addrs=[address])
+          except smtplib.SMTPAuthenticationError as error:
+              raise SystemExit(f'GMX-Anmeldung abgelehnt (SMTP {error.smtp_code}). Prüfe App-Passwort und Mailprogramm-Zugriff.')
+          except smtplib.SMTPResponseException as error:
+              raise SystemExit(f'GMX hat den SMTP-Vorgang abgelehnt (Code {error.smtp_code}).')
+          except (smtplib.SMTPException, OSError, ValueError) as error:
+              raise SystemExit(f'Mailversand fehlgeschlagen ({type(error).__name__}).')
+          print('GMX hat die Testmail angenommen. Bitte Posteingang und ggf. Spam-Ordner prüfen.')
+          PY
