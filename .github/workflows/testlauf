@@ -1,0 +1,27 @@
+name: Eric's KI-Börsenradar – Testlauf
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  testbericht:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Testbericht anzeigen
+        shell: bash
+        run: |
+          cat >> "$GITHUB_STEP_SUMMARY" <<'BERICHT'
+          # Eric’s KI-Börsenradar – Testbericht
+
+          Der manuell gestartete Cloud-Lauf hat diesen Bericht erzeugt.
+
+          **Beobachtungsliste:** Alphabet (A), Applied Materials, SanDisk,
+          GE Vernova, Rockwell Automation, MTU Aero Engines, MP Materials,
+          Vanguard FTSE All-World High Dividend Yield (IE00B8GKDB10),
+          Amazon.com, Cameco, L&G Global Quality Dividends (IE0005AJA0P1), XRP.
+
+          Keine Livekurse oder Nachrichten abgerufen. Kein Handel und kein Mailversand.
+          BERICHT
